@@ -1,73 +1,72 @@
-CAFFEINATE pour Windows — paquet portable
+CAFFEINATE for Windows - portable package
 =========================================
 
-Version : 1.0 (port Rust de caffeinate.c, Apple, 2010)
-Cible   : Windows 10 / 11 et equivalents Serveur (x86_64, UCRT fourni par le systeme)
-Licence : APSL 2.0 pour le binaire (APSL-2.0.txt) ; MIT pour le script
-          d'installation et la documentation (LICENSE-MIT.txt).
+Version : 1.0 (Rust port of caffeinate.c, Apple, 2010)
+Target  : Windows 10 / 11 and equivalent Server editions (x86_64, UCRT provided by the OS)
+License : APSL 2.0 for the binary (APSL-2.0.txt); MIT for the installer
+          script and the documentation (LICENSE-MIT.txt).
 
 
-QU'EST-CE QUE C'EST ?
----------------------
-"caffeinate" empeche Windows de mettre la machine en veille pendant une
-operation donnee. C'est le port Windows de l'utilitaire caffeinate (Apple, 2010).
-Il utilise les "power requests" Win32 (PowerCreateRequest / PowerSetRequest),
-le meme modele que les assertions de l'original : un objet possede par le
-process, avec une raison lisible, libere a la mort du process.
+WHAT IS IT?
+-----------
+"caffeinate" prevents Windows from putting the machine to sleep during a
+given operation. It is the Windows port of Apple's caffeinate utility (2010).
+It uses Win32 power requests (PowerCreateRequest / PowerSetRequest), the same
+model as the original assertions: an object owned by the process, with a
+readable reason, released when the process dies. There are no waiter threads:
+a single WaitForMultipleObjects loop handles all timeouts and process waits.
 
 
 INSTALLATION
 ------------
-Aucune. Copiez le dossier ou le fichier caffeinate.exe ou vous voulez
-(disque dur, cle USB, etc.) et lancez-le. Aucun droits d'administrateur
-ne sont necessaires, aucune entree de registre n'est ecrite, aucun service
-n'est installe.
+None. Copy the folder or caffeinate.exe wherever you like (hard disk, USB
+stick, etc.) and run it. No administrator rights are required, no registry
+keys are written, no service is installed.
 
-Pour l'utiliser depuis n'importe quel terminal, ajoutez simplement le dossier
-a votre PATH, ou placez caffeinate.exe dans un dossier deja dans le PATH.
+To use it from any terminal, simply add the folder to your PATH, or place
+caffeinate.exe in a folder that is already in your PATH.
 
 
-UTILISATION
------------
-    caffeinate.exe [-mdisu] [-h] [-t secondes] [-w PID] [commande ...]
+USAGE
+-----
+    caffeinate.exe [-mdisu] [-h] [-t seconds] [-w PID] [command ...]
 
-Sans argument : empeche la veille inactive jusqu'a la fermeture du programme.
+With no arguments, prevents idle sleep until the program is closed.
 
-Exemples :
+Examples:
     caffeinate.exe -t 10
-        Empeche la veille pendant 10 secondes.
+        Prevent sleep for 10 seconds.
 
     caffeinate.exe -d -t 5
-        Garde l'ecran allume et le systeme eveille pendant 5 secondes.
+        Keep the display on and the system awake for 5 seconds.
 
     caffeinate.exe -i -w 4242
-        Empeche la veille jusqu'a la fin du processus PID 4242.
+        Prevent sleep until process PID 4242 exits.
 
     caffeinate.exe -i notepad.exe
-        Lance notepad et maintient le systeme eveille pendant sa duree.
+        Launch notepad and keep the system awake for its lifetime.
 
     caffeinate.exe -h
-        Affiche l'aide.
+        Show help.
 
-Options :
-    -i  SystemRequired   - empeche la veille systeme inactive
-    -d  DisplayRequired  - garde l'ecran allume (ajoute automatiquement
-                           SystemRequired, comme l'exige Microsoft)
-    -s  SystemRequired   - uniquement sur secteur (AC)
-    -u  ExecutionRequired - declare une activite utilisateur (5 secondes)
-    -m  ignored          - pas d'equivalence Windows pour PreventDiskIdle
-    -t  secondes         - duree ; avec une commande, la protection dure
-                           jusqu'a la derniere des deux echeances (-t ou
-                           fin de la commande)
-    -w  PID              - attend la fin du PID ; ignore avec une commande
+Options:
+    -i  SystemRequired   - prevent idle system sleep
+    -d  DisplayRequired  - keep the display on (also adds SystemRequired,
+                           as required by Microsoft)
+    -s  SystemRequired   - on AC power only
+    -u  ExecutionRequired - declare user activity (5 seconds)
+    -m  ignored          - no Windows equivalent for PreventDiskIdle
+    -t  seconds          - duration; with a command, protection lasts until
+                           the later of -t and the end of the command
+    -w  PID              - wait for the PID to exit; ignored with a command
 
 
-OBSERVER LES REQUETES
----------------------
-    1. Lancez caffeinate.exe dans un terminal normal.
-    2. Dans un terminal ADMINISTRATEUR : powercfg /requests
+OBSERVING REQUESTS
+------------------
+    1. Start caffeinate.exe in a normal terminal.
+    2. In an ADMINISTRATOR terminal: powercfg /requests
 
-Vous verrez par exemple :
+You will see, for example:
     DISPLAY:
         [PROCESS] ...\caffeinate.exe
             caffeinate asserting for 5 secs
@@ -75,27 +74,27 @@ Vous verrez par exemple :
         [PROCESS] ...\caffeinate.exe
             caffeinate asserting for 5 secs
 
-Le terminal doit rester ouvert pendant la duree indiquee par -t.
+The terminal must stay open for the duration given by -t.
 
 
-LIMITES (propres a Windows, pas au programme)
----------------------------------------------
-* Le sommeil explicite (bouton marche/veille, fermeture du couvercle, menu
-  Demarrer > Veille) annule les requetes : aucun logiciel ne peut l'empecher.
-* En Modern Standby sur batterie, les requetes System/Execution sont supprimees
-  5 minutes apres l'expiration du timeout de veille.
-* -s n'est applique que sur secteur, faute d'equivalent Windows natif.
-* -m n'a pas d'equivalent : l'option est acceptee mais ignoree avec un message.
-* Un administrateur peut neutraliser une requete avec powercfg /requestsoverride.
+LIMITS (specific to Windows, not to this program)
+-------------------------------------------------
+* Explicit sleep (power button, lid, Start menu > Sleep) cancels the
+  requests: no software can prevent it.
+* In Modern Standby on battery, System/Execution requests are removed 5
+  minutes after the sleep timeout expires.
+* -s is applied only on AC power, for lack of a native Windows equivalent.
+* -m has no equivalent: the option is accepted but ignored with a message.
+* An administrator can override a request with powercfg /requestsoverride.
 
 
-CODE SOURCE ET LICENCE
-----------------------
-Ce binaire est un travail derive de caffeinate.c (Apple) et reste soumis a
-l'Apple Public Source License 2.0 (APSL-2.0.txt), conformement a sa section 2.2.
-Le code source Rust est fourni dans le projet : caffeinate_win.rs.
-Le script d'installation et la documentation sont sous licence MIT
-(LICENSE-MIT.txt) : il s'agit d'un "Larger Work" au sens de la section 4 APSL.
+SOURCE CODE AND LICENSE
+-----------------------
+This binary is a derived work of caffeinate.c (Apple) and remains subject to
+the Apple Public Source License 2.0 (APSL-2.0.txt), per its section 2.2.
+The Rust source is provided in the project: caffeinate_win.rs.
+The installer script and documentation are under the MIT license
+(LICENSE-MIT.txt): this is a "Larger Work" in the sense of APSL section 4.
 
-Recompilation (Rust 1.100+, toolchain windows-gnu, gcc/WinLibs) :
+Rebuild (Rust 1.100+, windows-gnu toolchain, GCC/WinLibs):
     cargo build --release --bin caffeinate

@@ -1,47 +1,47 @@
 # caffeinate-win-portable
 
-Port Windows de `caffeinate.c` (Apple, 2010), écrit en Rust. Empêche la mise en veille de Windows pendant une opération, **sans droits administrateur**.
+Windows port of `caffeinate.c` (Apple, 2010), written in Rust. It prevents Windows from sleeping during an operation, **without administrator rights**.
 
-## Principe
+## How it works
 
-Le programme utilise les *power requests* Win32 (`PowerCreateRequest` / `PowerSetRequest` / `PowerClearRequest`) plutôt que `SetThreadExecutionState` : c'est le même modèle que les assertions IOKit de l'original — un objet possédé par le process, avec une raison lisible par `powercfg /requests`, libéré à la mort du process.
+The program uses Win32 power requests (`PowerCreateRequest` / `PowerSetRequest` / `PowerClearRequest`) instead of `SetThreadExecutionState`: the same model as the original's IOKit assertions — a process-owned object with a readable reason, released when the process dies.
 
-L'attente est assurée par un seul `WaitForMultipleObjects` sur le thread principal, avec des timers waitable : aucun thread d'attente n'est créé.
+Waiting is handled by a single `WaitForMultipleObjects` loop on the main thread using waitable timers: no waiter threads are created.
 
-## Utilisation
+## Usage
 
 ```
-caffeinate.exe [-mdisu] [-h] [-t secondes] [-w PID] [commande ...]
+caffeinate.exe [-mdisu] [-h] [-t seconds] [-w PID] [command ...]
 ```
 
-Sans argument, empêche la veille inactive jusqu'à la fermeture du programme.
+With no arguments, prevents idle sleep until the program is closed.
 
-| Option | Effet |
+| Option | Effect |
 |---|---|
-| `-i` | `SystemRequired` — empêche la veille système inactive |
-| `-d` | `DisplayRequired` — garde l'écran allumé (ajoute automatiquement `SystemRequired`, exigence de Microsoft) |
-| `-s` | `SystemRequired` uniquement sur secteur |
-| `-u` | `ExecutionRequired` — activité utilisateur, limitée à 5 s si `-t` n'est pas donné |
-| `-m` | Acceptée mais ignorée : pas d'équivalent Windows pour `PreventDiskIdle` |
-| `-t N` | Durée en secondes |
-| `-w PID` | Attend la fin du PID (ignorée si une commande est fournie) |
+| `-i` | `SystemRequired` — prevents idle system sleep |
+| `-d` | `DisplayRequired` — keeps the display on (automatically adds `SystemRequired`, as required by Microsoft) |
+| `-s` | `SystemRequired` on AC power only |
+| `-u` | `ExecutionRequired` — user activity, limited to 5 s when `-t` is not given |
+| `-m` | Accepted but ignored: no Windows equivalent for `PreventDiskIdle` |
+| `-t N` | Duration in seconds |
+| `-w PID` | Waits for the given PID to exit (ignored when a command is supplied) |
 
-Avec une commande, la protection dure jusqu'à la **dernière** des deux échéances : la fin de `-t` ou la fin de la commande. Par exemple `caffeinate -t 2 cmd /c ping -n 6 127.0.0.1` protège pendant ~5 s, et `caffeinate -t 7 ... ping -n 4 ...` pendant ~7 s.
+With a command, protection lasts until the **later** of the two deadlines: the `-t` timeout or the end of the command. For example, `caffeinate -t 2 cmd /c ping -n 6 127.0.0.1` protects for ~5 s, and `caffeinate -t 7 ... ping -n 4 ...` for ~7 s.
 
 ## Installation
 
-- **Portable** : copier `caffeinate.exe` où l'on veut.
-- **Installeur utilisateur** : `installer/caffeinate-setup.exe` (généré par Inno Setup). Installe dans `%LOCALAPPDATA%\Programs\Caffeinate` et ajoute ce dossier au PATH de l'utilisateur (`HKCU\Environment`). Aucun droit administrateur, aucune clé `HKLM`, aucun service.
+- **Portable**: copy `caffeinate.exe` anywhere.
+- **User installer**: `installer/caffeinate-setup.exe` (generated with Inno Setup). Installs into `%LOCALAPPDATA%\Programs\Caffeinate` and adds that folder to the user PATH (`HKCU\Environment`). No administrator rights, no `HKLM` keys, no service.
 
-## Construction
+## Building
 
 ```powershell
 cargo build --release
 ```
 
-Nécessite Rust avec la cible `windows-gnu` et un GCC MinGW (par exemple WinLibs). Le profil release active LTO, `codegen-units = 1`, `strip` et `panic = "abort"`.
+Requires Rust with the `windows-gnu` toolchain and a MinGW GCC (for example WinLibs). The release profile enables LTO, `codegen-units = 1`, `strip` and `panic = "abort"`.
 
-Pour reconstruire l'installeur :
+To rebuild the installer:
 
 ```powershell
 Copy-Item target\release\caffeinate.exe installer\caffeinate.exe
@@ -49,23 +49,23 @@ Copy-Item target\release\caffeinate.exe installer\caffeinate.exe
 Compress-Archive installer\caffeinate.exe,installer\README.txt,installer\APSL-2.0.txt,installer\LICENSE-MIT.txt -DestinationPath caffeinate-portable.zip
 ```
 
-Les tests unitaires se lancent avec `cargo test`.
+Run the unit tests with `cargo test`.
 
-## Observer les requêtes
+## Observing requests
 
-Lancer `caffeinate` dans un terminal normal, puis dans un terminal **administrateur** :
+Start `caffeinate` in a normal terminal, then run in an **administrator** terminal:
 
 ```
 powercfg /requests
 ```
 
-## Limites propres à Windows
+## Windows-specific limitations
 
-- La veille explicite (bouton, couvercle, menu Démarrer) annule les requêtes : aucun logiciel ne peut l'empêcher.
-- En Modern Standby sur batterie, les requêtes `System`/`Execution` sont supprimées après le timeout de veille.
-- `-m` n'a pas d'équivalent ; `-s` ne s'applique que sur secteur.
-- Un administrateur peut neutraliser une requête avec `powercfg /requestsoverride`.
+- Explicit sleep (button, lid, Start menu) cancels the requests: no software can prevent it.
+- In Modern Standby on battery, `System`/`Execution` requests are removed after the sleep timeout.
+- `-m` has no equivalent; `-s` only applies on AC power.
+- An administrator can override a request with `powercfg /requestsoverride`.
 
-## Licence
+## License
 
-`caffeinate_win.rs` et le binaire sont des œuvres dérivées de `caffeinate.c` (Apple) et restent sous **APSL 2.0** (`installer/APSL-2.0.txt`), conformément à la section 2.2. Le script d'installation et la documentation sont sous **MIT** (`LICENSE-MIT.txt`), en tant que « Larger Work » au sens de la section 4 APSL.
+`caffeinate_win.rs` and the binary are derived works of `caffeinate.c` (Apple) and remain under **APSL 2.0** (`installer/APSL-2.0.txt`), per section 2.2. The installer and documentation are under **MIT** (`LICENSE-MIT.txt`) as a "Larger Work" in the sense of APSL section 4.

@@ -3,9 +3,9 @@
 #define MyAppPublisher "Port Windows de caffeinate.c (Apple, APSL 2.0)"
 #define MyAppExeName "caffeinate.exe"
 
-; Mode "utilisateur" inspiré de PortableApps : aucun droit admin, ni à
-; l'installation ni à l'exécution. Tout est écrit dans %LOCALAPPDATA% et
-; dans HKCU\Environment (PATH utilisateur), jamais dans Program Files / HKLM.
+; User mode inspired by PortableApps: no administrator rights, neither at
+; installation nor at runtime. Everything is written to %LOCALAPPDATA% and
+; HKCU\Environment (user PATH), never to Program Files / HKLM.
 
 [Setup]
 AppId={{D344E295-CE82-447F-820E-2E5AEFAB75E3}}
@@ -41,7 +41,7 @@ Source: "LICENSE-MIT.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Documentation"; Filename: "{app}\README.txt"
-Name: "{group}\Désinstaller {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Code]
 const

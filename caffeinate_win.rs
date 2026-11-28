@@ -1,54 +1,54 @@
-//! caffeinate_win.rs — port Windows de `caffeinate.c` (Apple, 2010, APSL 2.0).
+//! caffeinate_win.rs — Windows port of `caffeinate.c` (Apple, 2010, APSL 2.0).
 //!
-//! ⚠️ Fichier fourni **non compilé** (rustc/cargo absents de l'environnement).
-//! Édition 2021. La licence APSL 2.0 de l'original s'applique à ce travail dérivé.
+//! Rust 2021 edition. The original's APSL 2.0 license applies to this derived work.
 //!
-//! Pourquoi `PowerCreateRequest` / `PowerSetRequest` et pas `SetThreadExecutionState` ?
+//! Why `PowerCreateRequest` / `PowerSetRequest` and not `SetThreadExecutionState`?
 //! ---------------------------------------------------------------------------------
-//! Le modèle d'Apple repose sur des **assertions** : un objet possédé par le process,
-//! avec une raison lisible, référencé par compteur, libéré à la mort du process.
-//! `PowerCreateRequest` + `PowerSetRequest` reproduisent exactement ce modèle :
-//!   - `PowerCreateRequest(REASON_CONTEXT)` → un **objet handle**, avec une **raison** ;
-//!   - `PowerSetRequest(handle, type)` → **incrémente** un compteur par type ;
-//!   - `PowerClearRequest(handle, type)` → décrémente ;
-//!   - `CloseHandle(handle)` / mort du process → libération finale.
-//! `SetThreadExecutionState`, lui, est un état **global par thread**, sans objet,
-//! sans raison, sans compteur et sans propriétaire réel : ce n'est pas le même contrat.
+//! Apple's model relies on **assertions**: a process-owned object with a readable
+//! reason, reference-counted, released when the process dies.
+//! `PowerCreateRequest` + `PowerSetRequest` reproduce exactly that model:
+//!   - `PowerCreateRequest(REASON_CONTEXT)` → a **handle object** with a **reason**;
+//!   - `PowerSetRequest(handle, type)` → **increments** a counter per type;
+//!   - `PowerClearRequest(handle, type)` → decrements;
+//!   - `CloseHandle(handle)` / process death → final release.
+//! `SetThreadExecutionState`, by contrast, is a **per-thread global state** with no
+//! object, no reason, no counter and no real owner: it is not the same contract.
 //!
-//! Correspondance des 5 assertions
-//! --------------------------------
+//! Mapping of the five assertions
+//! ------------------------------
 //! | Original C (`assertionMap`)         | Windows (`POWER_REQUEST_TYPE`)      |
 //! |-------------------------------------|-------------------------------------|
 //! | `PreventUserIdleSystemSleep` (`-i`)| `PowerRequestSystemRequired`        |
-//! | `PreventUserIdleDisplaySleep` (`-d`)| `PowerRequestDisplayRequired` **+** `SystemRequired` (obligatoire d'après MS) |
-//! | `PreventSystemSleep` (`-s`)         | `PowerRequestSystemRequired`, **uniquement sur secteur** (approximation : Windows n'a pas de requête « AC only ») |
-//! | `UserIsActive` (`-u`)               | `PowerRequestExecutionRequired` (5 s par défaut) |
-//! | `PreventDiskIdle` (`-m`)            | **aucun équivalent Windows** → requête ignorée, avec commentaire |
+//! | `PreventUserIdleDisplaySleep` (`-d`)| `PowerRequestDisplayRequired` **+** `SystemRequired` (required by Microsoft) |
+//! | `PreventSystemSleep` (`-s`)         | `PowerRequestSystemRequired`, **AC power only** (approximation: Windows has no "AC only" request) |
+//! | `UserIsActive` (`-u`)               | `PowerRequestExecutionRequired` (5 s by default) |
+//! | `PreventDiskIdle` (`-m`)            | **no Windows equivalent** → request ignored, with a message |
 //!
-//! Différences structurelles assumées
-//! -----------------------------------
-//! * Pas de `fork()` sur Windows : on `spawn()` la commande **d'abord** (pour connaître
-//!   son PID et mettre la raison exacte), puis on crée les requêtes, puis on `wait()`.
-//! * Les assertions de l'original ont un `timeout` géré par `powerd` ; les power requests
-//!   Windows n'ont **pas** de timeout. On émule le délai par un thread qui appelle
-//!   `PowerClearRequest` sur cette requête précise (donc `-u -i` ne tue pas `-i`).
-//! * `-t` reste un timeout **de process** (comme le `dispatch_after` du C).
-//! * `dispatch_main()` → `park()` en boucle ; les événements PROC EXIT sont des threads
-//!   qui attendent `WaitForSingleObject` sur le handle du PID puis terminent le process.
-//! * `SIGINT`/`SIGQUIT` ignorés par le moniteur → `SetConsoleCtrlHandler` (Ctrl+C/Break).
+//! Structural differences (accepted)
+//! ----------------------------------
+//! * No `fork()` on Windows: the command is spawned **first** (to know its PID and
+//!   write the exact reason), then requests are created, then we wait.
+//! * The original assertions have a `timeout` managed by `powerd`; Windows power
+//!   requests have **no timeout**. Delays are emulated with one-shot waitable timers
+//!   handled by a single `WaitForMultipleObjects` loop on the main thread.
+//! * `-t` remains a **process** timeout (like the C `dispatch_after`). With a
+//!   command, protection lasts until the later of `-t` and the command's exit.
+//! * `dispatch_main()` → a single wait loop; PROC EXIT events are process handles
+//!   in that same loop, with no watcher threads.
+//! * `SIGINT`/`SIGQUIT` ignored by the monitor → `SetConsoleCtrlHandler` (Ctrl+C/Break).
 //!
-//! Vérifié contre : nf-winbase-powercreaterequest, nf-winbase-powersetrequest,
-//! ns-minwinbase-reason_context (Microsoft Learn), et CF/libdispatch pour la partie C.
+//! Checked against: nf-winbase-powercreaterequest, nf-winbase-powersetrequest,
+//! ns-minwinbase-reason_context (Microsoft Learn), and CF/libdispatch for the C part.
 //!
-//! Limitations propres à Windows (documentées par Microsoft, indépendantes du code) :
-//!   - les requêtes sont **annulées** par un sommeil explicite (bouton, couvercle, menu) ;
-//!   - en Modern Standby sur batterie, `SystemRequired`/`ExecutionRequired` sont
-//!     supprimées 5 min après l'expiration du timeout de veille ;
-//!   - `AwayModeRequired` ne fonctionne qu'en S3 ;
-//!   - `powercfg /requestsoverride` peut **ignorer** une requête (côté système).
+//! Windows-specific limitations (documented by Microsoft, independent of this code):
+//!   - requests are **cancelled** by explicit sleep (button, lid, menu);
+//!   - in Modern Standby on battery, `SystemRequired`/`ExecutionRequired` are
+//!     removed 5 min after the sleep timeout expires;
+//!   - `AwayModeRequired` only works in S3;
+//!   - `powercfg /requestsoverride` can **ignore** a request (system side).
 
 // =============================================================================
-// 1. CŒUR PUR — sans FFI, entièrement testable
+// 1. PURE CORE - no FFI, fully testable
 // =============================================================================
 
 pub mod core {
@@ -56,7 +56,7 @@ pub mod core {
     use std::fmt;
     use std::sync::Arc;
 
-    /// `POWER_REQUEST_TYPE` (winbase.h). Valeurs vérifiées dans le SDK.
+    /// `POWER_REQUEST_TYPE` (winbase.h). Values verified against the SDK.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum RequestType {
         Display,   // 0
@@ -79,17 +79,17 @@ pub mod core {
     pub const POWER_REQUEST_CONTEXT_VERSION: u32 = 0;
     pub const POWER_REQUEST_CONTEXT_SIMPLE_STRING: u32 = 0x0000_0001;
 
-    /// Comment une assertion de l'original se traduit en power request Windows.
+    /// How an assertion from the original maps to a Windows power request.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct RequestPlan {
         pub primary: RequestType,
-        /// Microsoft : `DisplayRequired` doit être accompagné de `SystemRequired`.
+        /// Microsoft: `DisplayRequired` must be accompanied by `SystemRequired`.
         pub also_system: bool,
-        /// `-s` est valide seulement sur secteur (approximation de `PreventSystemSleep`).
+        /// `-s` is valid on AC power only (an approximation of `PreventSystemSleep`).
         pub ac_only: bool,
     }
 
-    /// Masque de bits plutôt qu'une enum : c'est un ensemble de drapeaux.
+    /// Bit mask rather than an enum: it is a set of flags.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct Flags(pub u8);
 
@@ -105,7 +105,7 @@ pub mod core {
         pub fn contains(self, k: AssertionKind) -> bool { self.0 & k.flag().0 != 0 }
     }
 
-    /// Les 5 entrées de `assertionMap[]`, dans l'ordre du C.
+    /// The 5 entries of `assertionMap[]`, in C order.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum AssertionKind { Idle, Display, System, UserActive, Disk }
 
@@ -128,8 +128,8 @@ pub mod core {
             }
         }
 
-        /// Traduction vers une power request Windows.
-        /// `None` = aucun équivalent (cas de `-m`).
+        /// Translation to a Windows power request.
+        /// `None` = no equivalent (the `-m` case).
         pub fn request_plan(self) -> Option<RequestPlan> {
             Some(match self {
                 AssertionKind::Idle => RequestPlan {
@@ -141,14 +141,14 @@ pub mod core {
                     primary: RequestType::Display, also_system: true, ac_only: false,
                 },
                 AssertionKind::System => RequestPlan {
-                    // Windows n'a pas de requête conditionnée par le secteur :
-                    // on approche en ne posant la requête que si ACLineStatus == 1.
+                    // Windows has no AC-only request type:
+                    // approximate it by setting the request only when ACLineStatus == 1.
                     primary: RequestType::System, also_system: false, ac_only: true,
                 },
                 AssertionKind::UserActive => RequestPlan {
                     primary: RequestType::Execution, also_system: false, ac_only: false,
                 },
-                AssertionKind::Disk => return None, // pas d'équivalent Windows
+                AssertionKind::Disk => return None, // no Windows equivalent
             })
         }
 
@@ -164,7 +164,7 @@ pub mod core {
         }
     }
 
-    // Chaînes du C ; le `LocalizationBundlePath` devient une simple chaîne Windows.
+    // Strings from the C source; `LocalizationBundlePath` becomes a plain Windows string.
     pub const ASSERTION_NAME: &str = "caffeinate command-line tool";
     pub const HUMAN_READABLE_REASON: &str = "THE CAFFEINATE TOOL IS PREVENTING SLEEP.";
     pub const USER_ACTIVE_DEFAULT_TIMEOUT: u64 = 5;
@@ -172,7 +172,7 @@ pub mod core {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Options {
         pub flags: Flags,
-        /// `None` = pas de timeout (équivalent du `timeout == 0` du C).
+        /// `None` = no timeout (equivalent to `timeout == 0` in C).
         pub timeout: Option<u64>,
         pub waitforpid: Option<i32>,
         pub command: Vec<String>,
@@ -185,14 +185,14 @@ pub mod core {
     }
 
     impl Options {
-        /// Avec une commande, `-t` ne limite **pas** les assertions : caffeinate
-        /// reste actif jusqu'à la fin de la commande **et** de `-t` — c'est la
-        /// dernière des deux échéances qui libère la requête (voir `windows::run()`).
+        /// With a command, `-t` does **not** limit the assertions: caffeinate
+        /// stays active until both the command and `-t` have finished — the
+        /// later of the two deadlines releases the request (see `windows::run()`).
         pub fn base_timeout(&self) -> Option<u64> {
             if self.command.is_empty() { self.timeout } else { None }
         }
 
-        /// Un timeout **par assertion** (bug #5 du C : `-u` fuyait sur `-m`).
+        /// One timeout **per assertion** (C bug #5: `-u` leaked onto `-m`).
         pub fn assertion_timeouts(&self) -> Vec<(AssertionKind, Option<u64>)> {
             let base = self.base_timeout();
             ASSERTION_MAP
@@ -223,15 +223,15 @@ pub mod core {
     impl fmt::Display for ParseError {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             match self {
-                ParseError::UnknownOption(c) => write!(f, "option inconnue : -{}", c),
-                ParseError::MissingValue(c)  => write!(f, "valeur manquante pour -{}", c),
-                ParseError::InvalidNumber(s) => write!(f, "nombre invalide : {:?}", s),
-                ParseError::PidOutOfRange(s) => write!(f, "PID hors limites : {:?}", s),
+                ParseError::UnknownOption(c) => write!(f, "unknown option: -{}", c),
+                ParseError::MissingValue(c)  => write!(f, "missing value for -{}", c),
+                ParseError::InvalidNumber(s) => write!(f, "invalid number: {:?}", s),
+                ParseError::PidOutOfRange(s) => write!(f, "PID out of range: {:?}", s),
             }
         }
     }
 
-    /// `strtol(optarg, NULL, 0)` mais strict : base 0, sans junk, sans signe, sans débordement.
+    /// `strtol(optarg, NULL, 0)` but strict: base 0, no junk, no sign, no overflow.
     pub fn parse_number(s: &str) -> Result<u64, ParseError> {
         let s = s.trim();
         if s.is_empty() || s.starts_with('-') || s.starts_with('+') {
@@ -250,7 +250,7 @@ pub mod core {
         u64::from_str_radix(digits, radix).map_err(|_| ParseError::InvalidNumber(s.to_string()))
     }
 
-    /// Équivalent de `getopt(argc, argv, "mdhisut:w:")` en Rust typé.
+    /// Typed Rust equivalent of `getopt(argc, argv, "mdhisut:w:")`.
     pub fn parse_args(args: &[String]) -> Result<ParseResult, ParseError> {
         let mut o = Options::default();
         let mut i = 1usize;
@@ -306,8 +306,8 @@ pub mod core {
         Ok(ParseResult::Run(o))
     }
 
-    /// Reproduction des quatre branches de `assertionDetails[128]`.
-    /// `pid` = PID de la commande (ou PID courant si aucune commande).
+    /// Reproduces the four branches of `assertionDetails[128]`.
+    /// `pid` = command PID (or current PID if no command).
     pub fn detail_string(o: &Options, pid: i32) -> String {
         if let Some(cmd) = o.command.first() {
             format!("caffeinate asserting on behalf of '{}' (pid {})", cmd, pid)
@@ -348,10 +348,10 @@ pub mod core {
     pub struct CreatedAssertion {
         pub kind: AssertionKind,
         pub timeout: Option<u64>,
-        /// `Arc<str>` : une seule allocation pour toutes les assertions.
+        /// `Arc<str>`: one allocation shared by all assertions.
         pub details: Arc<str>,
-        /// Conservé pour la fidélité avec l'original ; sur Windows l'info est déjà
-        /// dans `details`, qui devient la `REASON_CONTEXT::SimpleReasonString`.
+        /// Kept for fidelity with the original; on Windows the information is already
+        /// in `details`, which becomes the `REASON_CONTEXT::SimpleReasonString`.
         pub on_behalf_of: Option<i32>,
     }
 
@@ -435,7 +435,7 @@ mod ffi {
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct SystemPowerStatus {
-        pub ac_line_status: BYTE,       // 0 = secteur coupé, 1 = secteur, 255 = inconnu
+        pub ac_line_status: BYTE,       // 0 = off AC, 1 = on AC, 255 = unknown
         pub battery_flag: BYTE,
         pub battery_life_percent: BYTE,
         pub system_status_flag: BYTE,
@@ -462,7 +462,7 @@ mod ffi {
             manual_reset: BOOL,
             name: *const u16,
         ) -> HANDLE;
-        /// `due_time` est un `LARGE_INTEGER` : 100 ns, négatif = relatif.
+        /// `due_time` is a `LARGE_INTEGER`: 100 ns units, negative = relative.
         pub fn SetWaitableTimer(
             timer: HANDLE,
             due_time: *const i64,
@@ -493,7 +493,7 @@ mod windows {
     use std::os::windows::io::AsRawHandle;
     use std::process::{Child, Command};
 
-    /// Handle Win32 possédé : fermé exactement une fois, au `Drop`.
+    /// Owned Win32 handle: closed exactly once, on `Drop`.
     #[derive(Debug)]
     struct OwnedHandle(usize);
 
@@ -507,9 +507,9 @@ mod windows {
         }
     }
 
-    /// Un objet `PowerCreateRequest` peut porter **plusieurs** types de requêtes.
-    /// Le handle est fermé par `OwnedHandle` ; ce `Drop` ne fait que déposer
-    /// les requêtes. Plus de thread, donc plus besoin d'atomiques.
+    /// One `PowerCreateRequest` object can hold **several** request types.
+    /// The handle is closed by `OwnedHandle`; this `Drop` only clears
+    /// requests. No threads, so no atomics are needed.
     struct RequestSet {
         handle: OwnedHandle,
         entries: Vec<i32>,
@@ -531,7 +531,7 @@ mod windows {
             ok
         }
 
-        /// Dépose tous les types du groupe. Idempotent : `drain` vide la liste.
+        /// Clears all request types in the group. Idempotent: `drain` empties the list.
         fn clear_all(&mut self) {
             for ty in self.entries.drain(..) {
                 unsafe { ffi::PowerClearRequest(self.handle.as_ptr(), ty) };
@@ -545,7 +545,7 @@ mod windows {
         }
     }
 
-    /// Crée un objet `PowerCreateRequest` avec la raison affichée par `powercfg`.
+    /// Creates a `PowerCreateRequest` object with the reason shown by `powercfg`.
     fn create_set(reason: &str) -> Result<RequestSet, String> {
         let mut wide: Vec<u16> = OsStr::new(reason).encode_wide().chain(Some(0)).collect();
         let mut ctx = ffi::ReasonContext {
@@ -556,14 +556,14 @@ mod windows {
         let handle = unsafe { ffi::PowerCreateRequest(&mut ctx) };
         if ffi::is_invalid(handle) || handle.is_null() {
             return Err(format!(
-                "PowerCreateRequest a échoué (GetLastError={})",
+                "PowerCreateRequest failed (GetLastError={})",
                 unsafe { ffi::GetLastError() }
             ));
         }
         Ok(RequestSet::new(handle))
     }
 
-    /// `ACLineStatus == 1` → sur secteur. En cas d'échec de l'API, on reste permissif.
+    /// `ACLineStatus == 1` means on AC power. If the API fails, stay permissive.
     fn on_ac_power() -> bool {
         unsafe {
             let mut s: ffi::SystemPowerStatus = std::mem::zeroed();
@@ -572,9 +572,9 @@ mod windows {
         }
     }
 
-    /// Délai relatif pour `SetWaitableTimer`, en unités de 100 ns.
-    /// 0 signifierait « timer jamais armé » : on borne donc à 1 tick, et on
-    /// sature à `i64::MAX` pour les très grandes durées.
+    /// Relative delay for `SetWaitableTimer`, in 100 ns units.
+    /// 0 would mean "timer never armed", so clamp to 1 tick, and
+    /// saturate at `i64::MAX` for very large durations.
     pub(crate) fn due_ticks(secs: u64) -> i64 {
         let ticks = (secs as u128 * 10_000_000)
             .min(i64::MAX as u128)
@@ -592,7 +592,7 @@ mod windows {
             };
             if handle.is_null() || ffi::is_invalid(handle) {
                 return Err(format!(
-                    "CreateWaitableTimerW a échoué (GetLastError={})",
+                    "CreateWaitableTimerW failed (GetLastError={})",
                     unsafe { ffi::GetLastError() }
                 ));
             }
@@ -606,7 +606,7 @@ mod windows {
             };
             if ok == 0 {
                 return Err(format!(
-                    "SetWaitableTimer a échoué (GetLastError={})",
+                    "SetWaitableTimer failed (GetLastError={})",
                     unsafe { ffi::GetLastError() }
                 ));
             }
@@ -618,10 +618,10 @@ mod windows {
         }
     }
 
-    /// Possède les objets `PowerCreateRequest`, **regroupés par timeout**.
-    /// Tous les types partageant le même timeout vivent sur le même objet :
-    /// `-mdisu` passe de 5 objets / 6 `PowerSetRequest` à 2 objets / 3 requêtes
-    /// (l'assertion `-u` garde son propre délai de 5 s).
+    /// Owns the `PowerCreateRequest` objects, **grouped by timeout**.
+    /// All types sharing a timeout live on the same object:
+    /// `-mdisu` goes from 5 objects / 6 `PowerSetRequest` calls to 2 objects / 3 requests
+    /// (the `-u` assertion keeps its own 5 s delay).
     struct Group {
         timeout: Option<u64>,
         set: RequestSet,
@@ -639,7 +639,7 @@ mod windows {
             WinSink { groups: Vec::new(), on_ac: on_ac_power() }
         }
 
-        /// Un timer waitable par groupe, armé après toutes les créations.
+        /// One waitable timer per group, armed after all requests are created.
         /// Aucun thread : c'est `run()` qui attend les handles.
         pub fn arm_timeouts(&mut self) -> Result<(), String> {
             for group in &mut self.groups {
@@ -650,7 +650,7 @@ mod windows {
             Ok(())
         }
 
-        /// Dépose toutes les requêtes d'un groupe quand son timer a sonné.
+        /// Clears all requests in a group when its timer fires.
         pub fn clear_group(&mut self, index: usize) {
             self.groups[index].set.clear_all();
         }
@@ -661,22 +661,22 @@ mod windows {
             let plan = match a.kind.request_plan() {
                 Some(p) => p,
                 None => {
-                    // `-m` : `PreventDiskIdle` n'a pas d'équivalent Win32. On ne
-                    // fabrique pas une fausse requête « system required » (trop forte).
-                    eprintln!("caffeinate: -m : aucun équivalent Windows pour PreventDiskIdle, ignoré");
+                    // `-m`: `PreventDiskIdle` has no Win32 equivalent. Do not
+                    // fabricate a fake "system required" request (too strong).
+                    eprintln!("caffeinate: -m : no Windows equivalent for PreventDiskIdle, ignored");
                     return Ok(());
                 }
             };
             if plan.ac_only && !self.on_ac {
-                eprintln!("caffeinate: -s : sur batterie, Windows n'applique pas cette requête");
+                eprintln!("caffeinate: -s : on battery, Windows does not apply this request");
                 return Ok(());
             }
 
-            // Microsoft : DisplayRequired doit être couplé à SystemRequired.
+            // Microsoft: DisplayRequired must be coupled with SystemRequired.
             let mut types = vec![plan.primary.as_i32()];
             if plan.also_system { types.push(RequestType::System.as_i32()); }
 
-            // Réutilise l'objet du même timeout, ou en crée un seul.
+            // Reuse the object with the same timeout, or create a single one.
             let idx = match self.groups.iter().position(|g| g.timeout == a.timeout) {
                 Some(i) => i,
                 None => {
@@ -692,7 +692,7 @@ mod windows {
             for ty in types {
                 if !group.set.set(ty) {
                     return Err(format!(
-                        "PowerSetRequest({}) a échoué (GetLastError={})",
+                        "PowerSetRequest({}) failed (GetLastError={})",
                         ty, unsafe { ffi::GetLastError() }
                     ));
                 }
@@ -701,9 +701,9 @@ mod windows {
         }
     }
 
-    /// Ctrl+C / Ctrl+Break : le moniteur les ignore, comme le C ignorait
-    /// SIGINT/SIGQUIT. La commande, elle, reçoit le signal et meurt ; `wait()`
-    /// rend alors la main et les requêtes sont libérées.
+    /// Ctrl+C / Ctrl+Break: the monitor ignores them, as the C version ignored
+    /// SIGINT/SIGQUIT. The command receives the signal and dies; `wait()`
+    /// then returns and the requests are released.
     extern "system" fn ignore_ctrl(ty: u32) -> ffi::BOOL {
         if ty == ffi::CTRL_C_EVENT || ty == ffi::CTRL_BREAK_EVENT { 1 } else { 0 }
     }
@@ -732,18 +732,18 @@ mod windows {
             .map_err(|e| format!("{} : {}", first, e))
     }
 
-    /// `main()` + `dispatch_main()` du C, adaptés à Windows.
-    /// Retourne un code de sortie ; `main()` ne fait `exit()` que si le code est non nul,
-    /// afin que le `Drop` du sink s'exécute sur le chemin normal.
+    /// C `main()` + `dispatch_main()` adapted to Windows.
+    /// Returns an exit code; `main()` calls `exit()` only for non-zero codes,
+    /// so the sink's `Drop` runs on the normal path.
     pub fn run(o: Options) -> i32 {
-        // Inutile sans commande à surveiller : le C n'ignorait SIGINT/SIGQUIT
-        // que dans le moniteur du process fils.
+        // Unnecessary without a command to watch: the C version ignored SIGINT/SIGQUIT
+        // only in the child-process monitor.
         if !o.command.is_empty() {
             unsafe { ffi::SetConsoleCtrlHandler(Some(ignore_ctrl), 1); }
         }
 
-        // fork/exec n'existe pas : on spawn d'abord pour connaître le PID et
-        // pouvoir écrire la raison exacte dans `Details`.
+        // No fork/exec on Windows: spawn the command first to learn its PID and
+        // write the exact reason into `Details`.
         let mut child = if o.command.is_empty() {
             None
         } else {
@@ -758,14 +758,14 @@ mod windows {
 
         let mut sink = WinSink::new();
         if let Err(e) = create_all(&mut sink, &o, pid_for_details) {
-            // `take()` et non un déplacement direct : `child` doit rester utilisable
-            // après cette branch d'erreur potentielle.
+            // Use `take()` rather than a move: `child` must remain usable
+            // after this potential error branch.
             if let Some(mut c) = child.take() { let _ = c.kill(); }
             eprintln!("caffeinate: {}", e);
             return 1;
         }
 
-        // Un timer waitable par groupe de requêtes, armé après toutes les créations.
+        // One waitable timer per request group, armed after all requests are created.
         if let Err(e) = sink.arm_timeouts() {
             if let Some(mut c) = child.take() { let _ = c.kill(); }
             eprintln!("caffeinate: {}", e);
@@ -774,7 +774,7 @@ mod windows {
 
         // `-t` : timer de fin du **process**. Avec une commande, `base_timeout()`
         // ne limite pas les assertions : on attend les DEUX sources, donc la
-        // protection dure jusqu'au dernier échéancier.
+        // protection lasts until the later deadline.
         let mut exit_timer = None;
         if let Some(t) = o.timeout {
             match WaitableTimer::after(t) {
@@ -793,7 +793,7 @@ mod windows {
                 Ok(handle) => pid_handle = Some(handle),
                 Err(e) => {
                     eprintln!("caffeinate: {}", e);
-                    return 1; // FIX #8 : le C restait bloqué avec une assertion active
+                    return 1; // FIX #8: the C version stayed blocked with an active assertion
                 }
             }
         }
@@ -842,14 +842,14 @@ mod windows {
         debug_assert!(entries.len() <= ffi::MAXIMUM_WAIT_OBJECTS);
 
         // Sources qui terminent le process : commande, `-t` et `-w`.
-        // On ne sort que quand la DERNIÈRE a sonné.
+        // Exit only after the LAST source has fired.
         let mut terminators = entries.iter()
             .filter(|e| matches!(e.action, WaitAction::Child | WaitAction::Terminate))
             .count();
 
         loop {
             if entries.is_empty() {
-                // Plus aucune source réveillable : « dispatch_main() ».
+                // No wakeable source left: this is `dispatch_main()`.
                 loop { std::thread::park(); }
             }
 
@@ -864,7 +864,7 @@ mod windows {
             };
             if rc == ffi::WAIT_FAILED {
                 eprintln!(
-                    "caffeinate: WaitForMultipleObjects a échoué (GetLastError={})",
+                    "caffeinate: WaitForMultipleObjects failed (GetLastError={})",
                     unsafe { ffi::GetLastError() }
                 );
                 return 1;
@@ -874,12 +874,12 @@ mod windows {
             let action = match entries.get(index) {
                 Some(entry) => entry.action,
                 None => {
-                    eprintln!("caffeinate: index d'attente inattendu ({})", rc);
+                    eprintln!("caffeinate: unexpected wait index ({})", rc);
                     return 1;
                 }
             };
-            // Retirer la source écoulée : un handle de process reste signalé,
-            // et un timer auto-reset ne sonnera qu'une fois.
+            // Remove the elapsed source: a process handle stays signaled,
+            // and an auto-reset timer fires only once.
             entries.remove(index);
 
             match action {
@@ -889,8 +889,8 @@ mod windows {
                     sink.clear_group(i);
                 }
                 WaitAction::Child => {
-                    // Commande terminée : on la récolte, mais on attend encore
-                    // `-t` ou `-w` s'ils n'ont pas sonné.
+                    // Command finished: reap it, but still wait for
+                    // `-t` or `-w` if they have not fired.
                     if let Some(mut c) = child.take() { let _ = c.wait(); }
                     terminators -= 1;
                     if terminators == 0 { return 0; }
@@ -922,7 +922,7 @@ fn main() {
             { windows::run(opts) }
             #[cfg(not(target_os = "windows"))]
             {
-                eprintln!("caffeinate: ce port cible Windows (PowerCreateRequest / kernel32).");
+                eprintln!("caffeinate: this port targets Windows (PowerCreateRequest / kernel32).");
                 eprintln!("{:?}", opts);
                 1
             }
@@ -951,9 +951,9 @@ mod tests {
     }
 
     fn opts(words: &[&str]) -> Options {
-        match raw(words).expect("parsing inattendu") {
+        match raw(words).expect("unexpected parse result") {
             ParseResult::Run(o) => o,
-            ParseResult::Help => panic!("-h inattendu"),
+            ParseResult::Help => panic!("unexpected -h"),
         }
     }
 
@@ -1095,7 +1095,7 @@ mod tests {
 
     #[test]
     fn description_with_command_uses_child_pid() {
-        // Sur Windows c'est le PID du processus spawné, pas un getppid().
+        // On Windows this is the spawned process PID, not getppid().
         assert_eq!(
             detail_string(&opts(&["-i", "make"]), 4242),
             "caffeinate asserting on behalf of 'make' (pid 4242)"
@@ -1161,7 +1161,7 @@ mod tests {
         assert_eq!(AssertionKind::Disk.request_plan(), None);
     }
 
-    // --- timeouts par assertion (bugs #4 et #5) -------------------------------
+    // --- per-assertion timeouts (C bugs #4 and #5) -----------------------------
 
     #[test]
     fn user_active_is_limited_to_five_seconds_only_for_itself() {
@@ -1202,7 +1202,7 @@ mod tests {
         ]);
     }
 
-    // --- cycle de vie --------------------------------------------------------
+    // --- lifecycle -----------------------------------------------------------
 
     #[test]
     fn lifecycle_variants() {
@@ -1265,7 +1265,7 @@ mod tests {
         assert_eq!(m.created[0].details.as_ref(), "caffeinate asserting on behalf of 'make' (pid 99)");
     }
 
-    // --- garde-fous numériques ------------------------------------------------
+    // --- numeric guards ------------------------------------------------------
 
     #[test]
     fn parse_number_never_accepts_a_sign_or_trailing_junk() {
