@@ -1,0 +1,7 @@
+/target/
+*.exe
+*.zip
+*.msi
+*.pdb
+*.ilk
+*.exp

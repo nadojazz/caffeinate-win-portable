@@ -1,0 +1,16 @@
+[package]
+name = "caffeinate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "caffeinate"
+path = "caffeinate_win.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+opt-level = 3
